@@ -163,6 +163,11 @@ jobs:
             echo "Upstream release: https://github.com/openai/codex/releases/tag/${UPSTREAM}"
             echo "Full Changelog: https://github.com/${GITHUB_REPOSITORY}/compare/${UPSTREAM}...${RELEASE_TAG}"
           } > "$RUNNER_TEMP/notes.md"
+          # Checksum asset read by the built-in self-update (codex update).
+          printf '%s  %s\n%s  %s\n' \
+            "$zip_sha" "codex-${TARGET}.exe.zip" "$exe_sha" "codex.exe" \
+            > "dist/codex-${TARGET}.exe.zip.sha256"
+          cat "dist/codex-${TARGET}.exe.zip.sha256"
           rm dist/SHA256SUMS.txt
           cat "$RUNNER_TEMP/notes.md"
       - name: Create GitHub Release
