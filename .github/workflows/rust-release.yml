@@ -183,5 +183,5 @@ jobs:
               --target "$GITHUB_SHA" --title "$title" \
               --notes-file "$RUNNER_TEMP/notes.md" --latest
           fi
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name,tagName,isLatest,assets \
-            --jq '{name, tagName, isLatest, assets: [.assets[] | {name, size}]}'
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name,tagName,isDraft,isPrerelease,assets \
+            --jq '{name, tagName, isDraft, isPrerelease, assets: [.assets[] | {name, size}]}'
