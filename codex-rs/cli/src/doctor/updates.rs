@@ -33,8 +33,11 @@ use super::network;
 const MAX_VERSION_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const VERSION_FILE_NAME: &str = "version.json";
-const GITHUB_LATEST_RELEASE_URL: &str = "https://api.github.com/repos/openai/codex/releases/latest";
-const HOMEBREW_CASK_API_URL: &str = "https://formulae.brew.sh/api/cask/codex.json";
+// Codex for Win8.1: report against the ayanamiren/codex releases.
+const GITHUB_LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/ayanamiren/codex/releases/latest";
+/// Must match `WIN81_BUILD` in codex-rs/tui/src/update_versions.rs.
+const WIN81_BUILD: u64 = 1;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const DESKTOP_UPDATE_URL: &str = "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 #[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
@@ -78,7 +81,8 @@ pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
     match fetch_latest_version(&client, &install_context).await {
         Ok(latest_version) => {
             details.push(format!("latest version: {latest_version}"));
-            if is_newer(&latest_version, env!("CARGO_PKG_VERSION")) == Some(true) {
+            let current_version = format!("{}-win81.{WIN81_BUILD}", env!("CARGO_PKG_VERSION"));
+            if is_newer(&latest_version, &current_version) == Some(true) {
                 details.push("latest version status: newer version is available".to_string());
             } else {
                 details.push("latest version status: current version is not older".to_string());
@@ -404,8 +408,9 @@ async fn fetch_latest_version(
     context: &InstallContext,
 ) -> Result<String, String> {
     match &context.method {
-        InstallMethod::Brew => fetch_homebrew_cask_version(client).await,
-        InstallMethod::Npm
+        // Homebrew only carries upstream builds; Win8.1 builds come from GitHub.
+        InstallMethod::Brew
+        | InstallMethod::Npm
         | InstallMethod::Bun
         | InstallMethod::VitePlus
         | InstallMethod::Pnpm
@@ -427,17 +432,6 @@ async fn fetch_latest_github_release_version(
         .strip_prefix("rust-v")
         .map(str::to_string)
         .ok_or_else(|| format!("failed to parse latest tag {}", info.tag_name))
-}
-
-async fn fetch_homebrew_cask_version(client: &RouteAwareClientPool) -> Result<String, String> {
-    #[derive(Deserialize)]
-    struct HomebrewCaskInfo {
-        version: String,
-    }
-
-    http_get_json::<HomebrewCaskInfo>(client, HOMEBREW_CASK_API_URL)
-        .await
-        .map(|info| info.version)
 }
 
 async fn http_get_json<T>(client: &RouteAwareClientPool, url: &str) -> Result<T, String>
@@ -477,12 +471,21 @@ fn is_newer(latest: &str, current: &str) -> Option<bool> {
     }
 }
 
-fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = value.trim().split('.');
+/// Parses "x.y.z" or "x.y.z-win81.N" into (x, y, z, N).
+fn parse_version(value: &str) -> Option<(u64, u64, u64, u64)> {
+    let value = value.trim();
+    let (release, build) = match value.split_once('-') {
+        Some((release, suffix)) => (release, suffix.strip_prefix("win81.")?.parse::<u64>().ok()?),
+        None => (value, 0),
+    };
+    let mut parts = release.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
     let patch = parts.next()?.parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, build))
 }
 
 #[derive(Deserialize)]
@@ -682,6 +685,8 @@ mod tests {
         assert_eq!(is_newer("1.2.4", "1.2.3"), Some(true));
         assert_eq!(is_newer("1.2.3", "1.2.4"), Some(false));
         assert_eq!(is_newer("1.2.3-beta.1", "1.2.2"), None);
+        assert_eq!(is_newer("1.2.3-win81.2", "1.2.3-win81.1"), Some(true));
+        assert_eq!(is_newer("1.2.3-win81.1", "1.2.3-win81.1"), Some(false));
     }
 
     #[test]

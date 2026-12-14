@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::style::accent_color;
+use crate::update_versions::WIN81_RELEASES_URL;
+use crate::update_versions::current_win81_version;
 use crate::terminal_hyperlinks::LineWrapPolicy;
 use crate::terminal_hyperlinks::remap_source_wrapped_line;
 use crate::wrapping::adaptive_wrap_line_to_width;
@@ -30,6 +32,8 @@ impl HistoryCell for UpdateAvailableHistoryCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         use ratatui_macros::line;
         use ratatui_macros::text;
+        // Codex for Win8.1: no installer command is ever suggested; the update
+        // action is always None in this build.
         let update_instruction = if let Some(update_action) = self.update_action {
             line![
                 "Run ",
@@ -37,13 +41,7 @@ impl HistoryCell for UpdateAvailableHistoryCell {
                 " to update."
             ]
         } else {
-            line![
-                "See ",
-                "https://github.com/openai/codex"
-                    .fg(accent_color())
-                    .underlined(),
-                " for installation options."
-            ]
+            line!["Download it from:"]
         };
 
         let content = text![
@@ -51,12 +49,13 @@ impl HistoryCell for UpdateAvailableHistoryCell {
                 "✨\u{200A}".bold().fg(accent_color()),
                 "Update available!".bold().fg(accent_color()),
                 " ",
-                format!("{CODEX_CLI_VERSION} -> {}", self.latest_version).bold(),
+                format!("{} -> {}", current_win81_version(), self.latest_version).bold(),
             ],
             update_instruction,
+            WIN81_RELEASES_URL.fg(accent_color()).underlined(),
             "",
-            "See full release notes:",
-            "https://github.com/openai/codex/releases/latest"
+            "Upstream changelog:",
+            "https://github.com/openai/codex/releases"
                 .fg(accent_color())
                 .underlined(),
         ];
@@ -73,15 +72,16 @@ impl HistoryCell for UpdateAvailableHistoryCell {
         let update_instruction = if let Some(update_action) = self.update_action {
             format!("Run {} to update.", update_action.command_str())
         } else {
-            "See https://github.com/openai/codex for installation options.".to_string()
+            "Download it from:".to_string()
         };
         vec![
             Line::from("Update available!"),
-            Line::from(format!("{CODEX_CLI_VERSION} -> {}", self.latest_version)),
+            Line::from(format!("{} -> {}", current_win81_version(), self.latest_version)),
             Line::from(update_instruction),
+            Line::from(WIN81_RELEASES_URL),
             Line::from(""),
-            Line::from("See full release notes:"),
-            Line::from("https://github.com/openai/codex/releases/latest"),
+            Line::from("Upstream changelog:"),
+            Line::from("https://github.com/openai/codex/releases"),
         ]
     }
 

@@ -28,6 +28,7 @@ pub enum UpdateAction {
 
 impl UpdateAction {
     #[cfg(any(not(debug_assertions), test))]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_install_context(context: &InstallContext) -> Option<Self> {
         match &context.method {
             InstallMethod::Npm => Some(UpdateAction::NpmGlobalLatest),
@@ -79,9 +80,12 @@ impl UpdateAction {
     }
 }
 
+/// Codex for Win8.1 never updates itself: the upstream npm/brew/standalone
+/// installers would replace this build with one that needs Windows 10. A newer
+/// Win8.1 build is only announced, with a link to its releases page.
 #[cfg(not(debug_assertions))]
 pub fn get_update_action() -> Option<UpdateAction> {
-    UpdateAction::from_install_context(InstallContext::current())
+    None
 }
 
 #[cfg(test)]

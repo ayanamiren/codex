@@ -184,7 +184,7 @@ enum Subcommand {
     /// Generate shell completion scripts.
     Completion(CompletionCommand),
 
-    /// Update Codex to the latest version.
+    /// Show where to download the latest Codex for Win8.1 build.
     Update,
 
     /// Diagnose local Codex installation, config, auth, and runtime health.
@@ -883,10 +883,13 @@ fn run_update_command() -> anyhow::Result<()> {
 
     #[cfg(not(debug_assertions))]
     {
+        // Codex for Win8.1 never runs the upstream installers, which would
+        // replace this build with one that needs Windows 10.
         let Some(action) = codex_tui::get_update_action() else {
-            anyhow::bail!(
-                "Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/"
+            println!(
+                "Codex for Win8.1 does not update itself. Download the latest Win8.1 build from:\nhttps://github.com/ayanamiren/codex/releases/latest"
             );
+            return Ok(());
         };
         run_update_action(action, /*cli_executable*/ None)
     }

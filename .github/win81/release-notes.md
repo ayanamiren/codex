@@ -6,6 +6,7 @@
 - 默认不自动启动后台服务（`daemon_auto_start`），单个 exe 不需要 `--no-daemon`。
 - 没有编进 V8（实验性“代码模式”），其他功能不变。
 - 程序出错时把详细日志写到 `%TEMP%\codex-win81-debug.log`。
+- 更新：只检查本仓库的 Release（不再查官方），有新版时在界面里提示并给出 Releases 下载链接，不会自动运行官方安装脚本、npm 或 brew；`codex update` 也只显示下载链接。不想检查可在 `config.toml` 里设 `check_for_update_on_startup = false`。
 
 ### 下载与使用
 

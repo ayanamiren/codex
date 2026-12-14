@@ -1,10 +1,10 @@
 #![cfg(not(debug_assertions))]
 
 use crate::legacy_core::config::Config;
-use crate::npm_registry;
-use crate::npm_registry::NpmPackageInfo;
 use crate::update_action;
 use crate::update_action::UpdateAction;
+use crate::update_versions::WIN81_RELEASES_URL;
+use crate::update_versions::current_win81_version;
 use crate::update_versions::extract_version_from_latest_tag;
 use crate::update_versions::is_newer;
 use crate::update_versions::is_source_build_version;
@@ -49,7 +49,7 @@ pub fn get_upgrade_version(config: &Config) -> Option<String> {
     }
 
     info.and_then(|info| {
-        if is_newer(&info.latest_version, CODEX_CLI_VERSION).unwrap_or(false) {
+        if is_newer(&info.latest_version, &current_win81_version()).unwrap_or(false) {
             Some(info.latest_version)
         } else {
             None
@@ -57,18 +57,16 @@ pub fn get_upgrade_version(config: &Config) -> Option<String> {
     })
 }
 
-// We use the latest version from the cask if installation is via homebrew - homebrew does not immediately pick up the latest release and can lag behind.
-const HOMEBREW_CASK_API_URL: &str = "https://formulae.brew.sh/api/cask/codex.json";
-const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/openai/codex/releases/latest";
+// Codex for Win8.1: updates come from the ayanamiren/codex releases, never from
+// the upstream openai/codex release feed (whose builds require Windows 10).
+// The releases page redirect is tried first because anonymous api.github.com
+// requests are rate limited; the API is the fallback.
+const LATEST_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/ayanamiren/codex/releases/latest";
 
 #[derive(Deserialize, Debug, Clone)]
 struct ReleaseInfo {
     tag_name: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-struct HomebrewCaskInfo {
-    version: String,
 }
 
 async fn check_for_update(
@@ -81,38 +79,11 @@ async fn check_for_update(
         ClientRouteClass::Other,
     )
     .with_legacy_custom_ca_fallback();
+    // Every install method uses the Win8.1 release feed; the Homebrew and npm
+    // feeds would only ever offer upstream builds.
     let latest_version = match action {
         Some(UpdateAction::Daemon(_)) => return Ok(()),
-        Some(UpdateAction::BrewUpgrade) => {
-            let HomebrewCaskInfo { version } = client_pool
-                .get(HOMEBREW_CASK_API_URL)
-                .headers(default_headers())
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<HomebrewCaskInfo>()
-                .await?;
-            version
-        }
-        Some(UpdateAction::NpmGlobalLatest)
-        | Some(UpdateAction::BunGlobalLatest)
-        | Some(UpdateAction::VitePlusGlobalLatest)
-        | Some(UpdateAction::PnpmGlobalLatest) => {
-            let latest_version = fetch_latest_github_release_version(&client_pool).await?;
-            let package_info = client_pool
-                .get(npm_registry::PACKAGE_URL)
-                .headers(default_headers())
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<NpmPackageInfo>()
-                .await?;
-            npm_registry::ensure_version_ready(&package_info, &latest_version)?;
-            latest_version
-        }
-        Some(UpdateAction::StandaloneUnix) | Some(UpdateAction::StandaloneWindows) | None => {
-            fetch_latest_github_release_version(&client_pool).await?
-        }
+        _ => fetch_latest_github_release_version(&client_pool).await?,
     };
 
     // Preserve any previously dismissed version if present.
@@ -134,17 +105,51 @@ async fn check_for_update(
 async fn fetch_latest_github_release_version(
     client_pool: &RouteAwareClientPool,
 ) -> anyhow::Result<String> {
-    let ReleaseInfo {
-        tag_name: latest_tag_name,
-    } = client_pool
-        .get(LATEST_RELEASE_URL)
+    match fetch_latest_tag_from_releases_page(client_pool).await {
+        Ok(tag) => extract_version_from_latest_tag(&tag),
+        Err(err) => {
+            tracing::debug!("releases page redirect lookup failed: {err}; trying the API");
+            let ReleaseInfo {
+                tag_name: latest_tag_name,
+            } = client_pool
+                .get(LATEST_RELEASE_API_URL)
+                .headers(default_headers())
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ReleaseInfo>()
+                .await?;
+            extract_version_from_latest_tag(&latest_tag_name)
+        }
+    }
+}
+
+/// Reads the tag from `https://github.com/<repo>/releases/latest`, which
+/// redirects to `.../releases/tag/<tag>`.
+async fn fetch_latest_tag_from_releases_page(
+    client_pool: &RouteAwareClientPool,
+) -> anyhow::Result<String> {
+    let response = client_pool
+        .get(WIN81_RELEASES_URL)
         .headers(default_headers())
         .send()
-        .await?
-        .error_for_status()?
-        .json::<ReleaseInfo>()
         .await?;
-    extract_version_from_latest_tag(&latest_tag_name)
+    let mut candidates = vec![response.url().to_string()];
+    if let Some(location) = response.headers().get(http::header::LOCATION)
+        && let Ok(location) = location.to_str()
+    {
+        candidates.push(location.to_string());
+    }
+    candidates
+        .iter()
+        .find_map(|url| tag_from_release_url(url))
+        .ok_or_else(|| anyhow::anyhow!("no release tag in redirect from {WIN81_RELEASES_URL}"))
+}
+
+fn tag_from_release_url(url: &str) -> Option<String> {
+    let (_, tag) = url.split_once("/releases/tag/")?;
+    let tag = tag.split(['?', '#', '/']).next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
 }
 
 /// Returns the latest version to show in a popup, if it should be shown.
