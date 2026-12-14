@@ -1,7 +1,9 @@
 # Release workflow for Codex for Win8.1.
 #
 # Modelled on the upstream openai/codex rust-release workflow:
-#   push tag rust-v<version>-win81.<N>  ->  tag-check  ->  build  ->  release
+#   push tag rust-v<version>-win81.<N>  ->  tag-check  ->  build & release
+# The release is published from the build job itself, so the ~200 MB package
+# never goes through the Actions artifact service.
 # The only target is x86_64-win7-windows-gnu (Rust's Windows 7+ target,
 # cross-compiled with MinGW-w64), which runs on Windows 8.1 x64.
 #
@@ -59,6 +61,8 @@ jobs:
     name: Build - ubuntu-24.04 - x86_64-win7-windows-gnu
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -136,26 +140,6 @@ jobs:
           sha256sum stage/codex.exe "dist/codex-$TARGET.exe.zip" | tee dist/SHA256SUMS.txt
           echo "### codex.exe"; stat -c '%s bytes' stage/codex.exe
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.TARGET }}
-          path: dist/
-          retention-days: 7
-
-  release:
-    needs: [tag-check, build]
-    name: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ env.TARGET }}
-          path: dist
       - name: Write release notes
         env:
           VERSION: ${{ needs.tag-check.outputs.version }}
