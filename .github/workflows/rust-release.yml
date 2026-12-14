@@ -1,0 +1,197 @@
+# Release workflow for Codex for Win8.1.
+#
+# Modelled on the upstream openai/codex rust-release workflow:
+#   push tag rust-v<version>-win81.<N>  ->  tag-check  ->  build  ->  release
+# The only target is x86_64-win7-windows-gnu (Rust's Windows 7+ target,
+# cross-compiled with MinGW-w64), which runs on Windows 8.1 x64.
+#
+# A run can also be started from the Actions tab (workflow_dispatch) with the
+# tag to publish; the tag is then created on the commit that was built.
+name: rust-release
+on:
+  push:
+    tags:
+      - "rust-v*.*.*-win81.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. rust-v0.177.3-win81.1"
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  TARGET: x86_64-win7-windows-gnu
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  tag-check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      upstream: ${{ steps.check.outputs.upstream }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate tag matches Cargo.toml version
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG}"
+          [[ "$tag" =~ ^rust-v([0-9]+\.[0-9]+\.[0-9]+)-win81\.[0-9]+$ ]] \
+            || { echo "::error::Tag '$tag' doesn't match rust-v<x.y.z>-win81.<N>"; exit 1; }
+          base="${BASH_REMATCH[1]}"
+          cargo_ver="$(grep -m1 '^version' codex-rs/Cargo.toml \
+                        | sed -E 's/version *= *"([^"]+)".*/\1/')"
+          [[ "$base" == "$cargo_ver" ]] \
+            || { echo "::error::Tag $base ≠ Cargo.toml $cargo_ver"; exit 1; }
+          echo "version=${tag#rust-v}" >> "$GITHUB_OUTPUT"
+          echo "upstream=rust-v${base}" >> "$GITHUB_OUTPUT"
+          echo "✅  Tag and Cargo.toml agree (${base})"
+
+  build:
+    needs: tag-check
+    name: Build - ubuntu-24.04 - x86_64-win7-windows-gnu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mingw-w64 g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix nasm zip
+          x86_64-w64-mingw32-gcc-posix --version | head -1
+
+      - name: Set up Rust toolchain
+        working-directory: codex-rs
+        run: |
+          # rust-toolchain.toml pins 1.99.1 with rust-src (needed by -Z build-std).
+          rustup toolchain install 1.99.1 --profile minimal --component rust-src
+          rustc -V
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: codex-rs -> target
+          key: ${{ env.TARGET }}
+          cache-on-failure: true
+
+      - name: Build Win8.1 compatibility layer
+        run: |
+          x86_64-w64-mingw32-gcc-posix -O2 -c codex-rs/win81/win81_stubs.c \
+            -o "$RUNNER_TEMP/win81_stubs.o"
+
+      - name: Cargo build
+        working-directory: codex-rs
+        env:
+          RUSTC_BOOTSTRAP: "1"
+          CC_x86_64_win7_windows_gnu: x86_64-w64-mingw32-gcc-posix
+          CXX_x86_64_win7_windows_gnu: x86_64-w64-mingw32-g++-posix
+          AR_x86_64_win7_windows_gnu: x86_64-w64-mingw32-ar
+          CARGO_TARGET_X86_64_WIN7_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+          CFLAGS_x86_64_win7_windows_gnu: "-D_WIN32_WINNT=0x0603 -DWINVER=0x0603 -DCURL_ENABLE_NTLM"
+          CXXFLAGS_x86_64_win7_windows_gnu: "-D_WIN32_WINNT=0x0603 -DWINVER=0x0603"
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
+        run: |
+          # The compatibility object is linked before the import libraries so
+          # its definitions of Windows 10-only functions replace the imports.
+          # Function-name symbols are kept so crash logs show readable stacks.
+          cargo rustc -p codex-cli --bin codex --release --target "$TARGET" \
+            -Z build-std=std,panic_abort \
+            -- -Z pre-link-arg="$RUNNER_TEMP/win81_stubs.o" -C strip=debuginfo
+
+      - name: Audit imports (no Windows 10-only functions)
+        run: bash codex-rs/win81/audit-imports.sh "codex-rs/target/$TARGET/release/codex.exe"
+
+      - name: Stage artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          cp "codex-rs/target/$TARGET/release/codex.exe" stage/codex.exe
+          (cd stage && zip -9 -q "../dist/codex-$TARGET.exe.zip" codex.exe)
+          ls -l stage/codex.exe dist/
+          sha256sum stage/codex.exe "dist/codex-$TARGET.exe.zip" | tee dist/SHA256SUMS.txt
+          echo "### codex.exe"; stat -c '%s bytes' stage/codex.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.TARGET }}
+          path: dist/
+          retention-days: 7
+
+  release:
+    needs: [tag-check, build]
+    name: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.TARGET }}
+          path: dist
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.tag-check.outputs.version }}
+          UPSTREAM: ${{ needs.tag-check.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          zip_sha="$(awk '/\.zip$/{print $1}' dist/SHA256SUMS.txt)"
+          exe_sha="$(awk '/codex\.exe$/{print $1}' dist/SHA256SUMS.txt)"
+          {
+            echo "Codex for Win8.1 — openai/codex \`${UPSTREAM}\` built for Windows 8.1 x64 (\`${TARGET}\`)."
+            echo
+            cat .github/win81/release-notes.md
+            echo
+            echo "## Checksums"
+            echo
+            echo "- \`codex-${TARGET}.exe.zip\`: \`${zip_sha}\`"
+            echo "- \`codex.exe\`: \`${exe_sha}\`"
+            echo
+            echo "## Changelog"
+            echo
+            echo "Upstream release: https://github.com/openai/codex/releases/tag/${UPSTREAM}"
+            echo "Full Changelog: https://github.com/${GITHUB_REPOSITORY}/compare/${UPSTREAM}...${RELEASE_TAG}"
+          } > "$RUNNER_TEMP/notes.md"
+          rm dist/SHA256SUMS.txt
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.tag-check.outputs.version }}
+        run: |
+          set -euo pipefail
+          title="${VERSION} for Win8.1"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest
+          else
+            # On workflow_dispatch the tag does not exist yet; create it on the
+            # commit that was built.
+            gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "$title" \
+              --notes-file "$RUNNER_TEMP/notes.md" --latest
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name,tagName,isLatest,assets \
+            --jq '{name, tagName, isLatest, assets: [.assets[] | {name, size}]}'
