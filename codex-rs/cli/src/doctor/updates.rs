@@ -37,7 +37,7 @@ const VERSION_FILE_NAME: &str = "version.json";
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/ayanamiren/codex/releases/latest";
 /// Must match `WIN81_BUILD` in codex-rs/tui/src/update_versions.rs.
-const WIN81_BUILD: u64 = 1;
+const WIN81_BUILD: u64 = 2;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const DESKTOP_UPDATE_URL: &str = "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 #[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
@@ -391,16 +391,10 @@ fn push_cached_version_details(details: &mut Vec<String>, version_file: &Path) {
     }
 }
 
-fn update_action_label(context: &InstallContext) -> &'static str {
-    match &context.method {
-        InstallMethod::Npm => "npm install -g @openai/codex",
-        InstallMethod::Bun => "bun install -g @openai/codex",
-        InstallMethod::VitePlus => "vp install -g @openai/codex",
-        InstallMethod::Pnpm => "pnpm add -g @openai/codex",
-        InstallMethod::Brew => "brew upgrade --cask codex",
-        InstallMethod::Standalone { .. } => "standalone installer",
-        InstallMethod::Other => "manual or unknown",
-    }
+fn update_action_label(_context: &InstallContext) -> &'static str {
+    // Codex for Win8.1 updates itself from the ayanamiren/codex releases
+    // (`codex update`), whatever the install channel looks like.
+    "codex update (self-update from ayanamiren/codex releases, SHA256-verified)"
 }
 
 async fn fetch_latest_version(
@@ -691,26 +685,14 @@ mod tests {
 
     #[test]
     fn update_action_labels_install_contexts() {
-        assert_eq!(
-            update_action_label(&InstallContext {
-                method: InstallMethod::Npm,
-                package_layout: None,
-            }),
-            "npm install -g @openai/codex"
-        );
-        assert_eq!(
-            update_action_label(&InstallContext {
-                method: InstallMethod::Pnpm,
-                package_layout: None,
-            }),
-            "pnpm add -g @openai/codex"
-        );
-        assert_eq!(
-            update_action_label(&InstallContext {
-                method: InstallMethod::Other,
-                package_layout: None,
-            }),
-            "manual or unknown"
-        );
+        for method in [InstallMethod::Npm, InstallMethod::Pnpm, InstallMethod::Other] {
+            assert_eq!(
+                update_action_label(&InstallContext {
+                    method,
+                    package_layout: None,
+                }),
+                "codex update (self-update from ayanamiren/codex releases, SHA256-verified)"
+            );
+        }
     }
 }

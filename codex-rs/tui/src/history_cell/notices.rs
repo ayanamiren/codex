@@ -32,13 +32,13 @@ impl HistoryCell for UpdateAvailableHistoryCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         use ratatui_macros::line;
         use ratatui_macros::text;
-        // Codex for Win8.1: no installer command is ever suggested; the update
-        // action is always None in this build.
+        // Codex for Win8.1: the only update action is the built-in self-update
+        // (`codex update`); no upstream installer command is ever suggested.
         let update_instruction = if let Some(update_action) = self.update_action {
             line![
                 "Run ",
                 update_action.command_str().fg(accent_color()),
-                " to update."
+                " to update, or download it from:"
             ]
         } else {
             line!["Download it from:"]
@@ -70,7 +70,7 @@ impl HistoryCell for UpdateAvailableHistoryCell {
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         let update_instruction = if let Some(update_action) = self.update_action {
-            format!("Run {} to update.", update_action.command_str())
+            format!("Run {} to update, or download it from:", update_action.command_str())
         } else {
             "Download it from:".to_string()
         };

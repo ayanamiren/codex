@@ -41,7 +41,8 @@ use ratatui::widgets::Wrap;
 #[cfg(not(debug_assertions))]
 use tokio_stream::StreamExt;
 
-const RELEASE_NOTES_URL: &str = "https://github.com/openai/codex/releases/latest";
+// Codex for Win8.1: release notes of the ayanamiren/codex build being offered.
+const RELEASE_NOTES_URL: &str = crate::update_versions::WIN81_RELEASES_URL;
 
 #[cfg(not(debug_assertions))]
 pub(crate) enum UpdatePromptOutcome {
@@ -131,7 +132,7 @@ impl UpdatePromptScreen {
         Self {
             request_frame,
             latest_version,
-            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            current_version: crate::update_versions::current_win81_version(),
             update_action,
             highlighted: UpdateSelection::UpdateNow,
             selection: None,
@@ -210,7 +211,13 @@ impl WidgetRef for &UpdatePromptScreen {
         Clear.render(area, buf);
         let mut column = FlexRenderable::new();
 
-        let update_command = self.update_action.command_str();
+        let update_now_label = match self.update_action {
+            UpdateAction::Win81SelfUpdate => {
+                "Update now (download from ayanamiren/codex, verify SHA256, replace codex.exe)"
+                    .to_string()
+            }
+            action => format!("Update now (runs `{}`)", action.command_str()),
+        };
 
         column.push(/*flex*/ 1, RenderableItem::Borrowed(&""));
         column.push(
@@ -246,7 +253,7 @@ impl WidgetRef for &UpdatePromptScreen {
             /*flex*/ 1,
             picker_option_list(
                 vec![
-                    format!("Update now (runs `{update_command}`)"),
+                    update_now_label,
                     "Skip".to_string(),
                     "Skip until next version".to_string(),
                 ],

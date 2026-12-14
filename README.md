@@ -14,7 +14,7 @@ OpenAI [Codex CLI](https://github.com/openai/codex) 的 **Windows 8.1 x64** 版�
 - 默认不自动启动后台服务（`daemon_auto_start`），单个 exe 不需要 `--no-daemon`。
 - 没有编进 V8（实验性“代码模式”），其他功能不变。
 - 程序出错时把详细日志写到 `%TEMP%\codex-win81-debug.log`。
-- 更新：只检查本仓库的 Release（不再查官方），有新版时在界面里提示并给出 Releases 下载链接，不会自动运行官方安装脚本、npm 或 brew；`codex update` 也只显示下载链接。不想检查可在 `config.toml` 里设 `check_for_update_on_startup = false`。
+- 更新：只检查本仓库的 Release（不再查官方）。有新版时启动会弹窗询问“立即更新 / 跳过 / 跳过此版本”，选立即更新（或运行 `codex update`）会从本仓库下载 zip，用 Release 里的 `.sha256` 文件校验 SHA256，通过后把正在运行的 `codex.exe` 改名为 `codex.exe.old` 并换上新版，重启 Codex 生效（下次启动自动删除 `.old`）。校验文件缺失或不匹配就放弃更新、保留原版本。绝不会运行官方安装脚本、npm 或 brew。exe 所在文件夹不可写时请以管理员身份运行 `codex update`，或手动下载替换。不想检查可在 `config.toml` 里设 `check_for_update_on_startup = false`。
 
 ### 下载与使用
 

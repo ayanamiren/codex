@@ -3,9 +3,10 @@
 // version such as "0.177.4" counts as N = 0.
 
 /// Win8.1 build number of this binary; bump it together with the release tag
-/// `rust-v<CARGO_PKG_VERSION>-win81.<WIN81_BUILD>`.
+/// `rust-v<CARGO_PKG_VERSION>-win81.<WIN81_BUILD>`. Keep it equal to the copies in
+/// codex-rs/cli/src/win81_self_update.rs and codex-rs/cli/src/doctor/updates.rs.
 #[cfg_attr(debug_assertions, allow(dead_code))]
-pub(crate) const WIN81_BUILD: u64 = 1;
+pub(crate) const WIN81_BUILD: u64 = 2;
 
 /// Page users are sent to when a newer Win8.1 build exists.
 #[cfg_attr(debug_assertions, allow(dead_code))]

@@ -75,6 +75,7 @@ mod remote_control_cmd;
 mod sandbox_setup;
 mod sandbox_uninstall;
 mod state_db_recovery;
+mod win81_self_update;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -791,6 +792,11 @@ fn run_update_action(
     action: UpdateAction,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
+    // Codex for Win8.1: download, verify and swap in the new build ourselves;
+    // never run an upstream installer.
+    if action == UpdateAction::Win81SelfUpdate {
+        return win81_self_update::run();
+    }
     if let UpdateAction::Daemon(source) = action {
         let executable = cli_executable
             .ok_or_else(|| anyhow::anyhow!("Cannot locate the launching Codex CLI"))?;
@@ -884,7 +890,8 @@ fn run_update_command() -> anyhow::Result<()> {
     #[cfg(not(debug_assertions))]
     {
         // Codex for Win8.1 never runs the upstream installers, which would
-        // replace this build with one that needs Windows 10.
+        // replace this build with one that needs Windows 10; the action is the
+        // built-in, SHA256-verified self-update from ayanamiren/codex.
         let Some(action) = codex_tui::get_update_action() else {
             println!(
                 "Codex for Win8.1 does not update itself. Download the latest Win8.1 build from:\nhttps://github.com/ayanamiren/codex/releases/latest"
@@ -1200,6 +1207,8 @@ mod win81 {
 fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     let win81_legacy = win81::init();
+    #[cfg(windows)]
+    win81_self_update::cleanup_previous_update();
     let result = real_main();
     #[cfg(windows)]
     win81::reset();

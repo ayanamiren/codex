@@ -24,6 +24,10 @@ pub enum UpdateAction {
     StandaloneUnix,
     /// Update via `$env:CODEX_NON_INTERACTIVE=1; irm https://chatgpt.com/codex/install.ps1 | iex`.
     StandaloneWindows,
+    /// Codex for Win8.1: the CLI downloads the latest ayanamiren/codex release,
+    /// verifies its SHA256 and swaps in the new `codex.exe` itself. No external
+    /// command is executed.
+    Win81SelfUpdate,
 }
 
 impl UpdateAction {
@@ -48,6 +52,9 @@ impl UpdateAction {
     pub fn command_args(self) -> (&'static str, &'static [&'static str]) {
         match self {
             UpdateAction::Daemon(source) => ("codex", source.command_args()),
+            // Display only: the CLI handles this action in-process and never
+            // spawns a command for it.
+            UpdateAction::Win81SelfUpdate => ("codex", &["update"]),
             UpdateAction::NpmGlobalLatest => ("npm", &["install", "-g", "@openai/codex"]),
             UpdateAction::BunGlobalLatest => ("bun", &["install", "-g", "@openai/codex"]),
             UpdateAction::VitePlusGlobalLatest => ("vp", &["install", "-g", "@openai/codex"]),
@@ -80,12 +87,13 @@ impl UpdateAction {
     }
 }
 
-/// Codex for Win8.1 never updates itself: the upstream npm/brew/standalone
-/// installers would replace this build with one that needs Windows 10. A newer
-/// Win8.1 build is only announced, with a link to its releases page.
+/// Codex for Win8.1 never runs the upstream npm/brew/standalone installers,
+/// which would replace this build with one that needs Windows 10. Updates use
+/// the built-in self-update from the ayanamiren/codex releases instead; it only
+/// runs after the user accepts the update prompt or runs `codex update`.
 #[cfg(not(debug_assertions))]
 pub fn get_update_action() -> Option<UpdateAction> {
-    None
+    Some(UpdateAction::Win81SelfUpdate)
 }
 
 #[cfg(test)]
