@@ -1030,7 +1030,190 @@ fn stage_str(stage: Stage) -> &'static str {
     }
 }
 
+/// win81 fix 3: Windows 8.1 console compatibility layer (see win81_stubs.c).
+#[cfg(windows)]
+mod win81 {
+    use std::ffi::CStr;
+    use std::io::Write;
+    use std::os::raw::{c_char, c_int, c_ulong};
+
+    type ReportCb = extern "C" fn(*const c_char, c_ulong, c_ulong);
+    unsafe extern "C" {
+        fn win81_console_compat_init(simulate: c_int, debug: c_int, cb: ReportCb) -> c_int;
+        fn win81_vt_translator_init() -> c_int;
+        fn win81_vt_translator_reset();
+        fn win81_vt_wide_cells() -> c_int;
+    }
+
+    /// Restore colours / leave the emulated alternate screen (no-op unless translating).
+    pub(crate) fn reset() {
+        unsafe { win81_vt_translator_reset() };
+    }
+
+    /// Hosts that already understand ANSI escape sequences themselves.
+    ///
+    /// Only called once the console probe in win81_console_compat_init has
+    /// shown that stdout is a real console that rejects
+    /// ENABLE_VIRTUAL_TERMINAL_PROCESSING (Windows 8.1). On such a console
+    /// raw VT sequences only render if the host hooks the console writes
+    /// and interprets them itself: ConEmu and ANSICON do that.
+    ///
+    /// win81 fix 4:
+    /// - ConEmu detection used to require ConEmuANSI=on exactly. On the
+    ///   user's real Windows 8.1 + ConEmu the translator still ran and every
+    ///   wide (Chinese) character was rendered twice, so the presence of any
+    ///   ConEmu environment variable now counts as "ConEmu is hosting us".
+    /// - TERM_PROGRAM / WT_SESSION / ALACRITTY_WINDOW_ID / WEZTERM_PANE /
+    ///   MSYSTEM are no longer evidence. Terminals that set them but drive a
+    ///   hidden legacy console (Winc's built-in terminal with its winpty
+    ///   backend sets TERM_PROGRAM=winc; mintty + winpty sets MSYSTEM) only
+    ///   scrape the console screen, so raw VT showed up as garbage there.
+    ///   When stdout is a pipe instead (mintty without winpty) the probe
+    ///   never reports a legacy console and ANSI is written directly anyway.
+    fn host_translates_ansi() -> bool {
+        const CONEMU_VARS: &[&str] = &[
+            "ConEmuPID",
+            "ConEmuServerPID",
+            "ConEmuWorkDir",
+            "ConEmuBaseDir",
+            "ConEmuDir",
+            "ConEmuHooks",
+            "ConEmuTask",
+            "ConEmuConfig",
+            "ConEmuBuild",
+            "ConEmuDrive",
+            "ConEmuHWND",
+            "ConEmuANSI",
+            "ConEmuArgs",
+            "ConEmuArgs2",
+            "ConEmuIsAdmin",
+            "ConEmuPalette",
+        ];
+        let conemu = CONEMU_VARS.iter().any(|k| {
+            std::env::var(k).is_ok_and(|v| {
+                let v = v.trim();
+                // ConEmuANSI=off explicitly disables ConEmu's ANSI handling,
+                // but the other ConEmu vars still mark the host; only an
+                // "off"/empty value of this one var is not evidence by itself.
+                !v.is_empty() && !(*k == "ConEmuANSI" && v.eq_ignore_ascii_case("off"))
+            })
+        });
+        conemu || std::env::var_os("ANSICON").is_some()
+    }
+
+    pub(crate) fn log_path() -> std::path::PathBuf {
+        std::env::temp_dir().join("codex-win81-debug.log")
+    }
+
+    pub(crate) fn append(text: &str) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path())
+        {
+            let _ = writeln!(f, "{text}");
+        }
+    }
+
+    extern "C" fn report(what: *const c_char, a: c_ulong, b: c_ulong) {
+        let what = if what.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(what) }.to_string_lossy().into_owned()
+        };
+        let thread = std::thread::current();
+        let bt = std::backtrace::Backtrace::force_capture();
+        let bt_text = bt.to_string();
+        // std's own Win10->Win8.1 fallbacks (FileDispositionInfoEx -> FileDispositionInfo,
+        // FileRenameInfoEx -> FileRenameInfo) probe with ERROR_INVALID_PARAMETER: expected.
+        if bt_text.contains("ensure_virtual_terminal_processing")
+            || bt_text.contains("supports_ansi")
+        {
+            return; // handled VT probe on a legacy console
+        }
+        if a == 87
+            && (bt_text.contains("File>::delete")
+                || bt_text.contains("File>::posix_delete")
+                || bt_text.contains("fs::windows::rename"))
+        {
+            return;
+        }
+        static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 60 {
+            return;
+        }
+        append(&format!(
+            "---- [{:?}] thread={:?} {what} (code={a}, b=0x{b:x})\n{bt_text}",
+            std::time::SystemTime::now(),
+            thread.name().unwrap_or("?"),
+        ));
+    }
+
+    /// Returns true when running on a legacy (pre-Windows 10) console.
+    pub(crate) fn init() -> bool {
+        let simulate: c_int = std::env::var("CODEX_WIN81_SIMULATE_LEGACY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        let debug = std::env::var_os("CODEX_WIN81_DEBUG").is_some() as c_int;
+        let flags = unsafe { win81_console_compat_init(simulate, debug, report) };
+        let legacy = flags & 1 != 0;
+        if flags & 2 != 0 {
+            append(&format!(
+                "==== codex {} start, legacy_console={legacy}, simulate={simulate}, args={:?}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::args().collect::<Vec<_>>()
+            ));
+        }
+        if legacy {
+            match std::env::var("TERM") {
+                Ok(t) if !t.is_empty() && t != "dumb" => {}
+                _ => unsafe { std::env::set_var("TERM", "xterm-256color") },
+            }
+            let mode = std::env::var("CODEX_WIN81_VT").unwrap_or_default().to_ascii_lowercase();
+            let translate = match mode.as_str() {
+                "translate" | "winapi" | "1" => true,
+                "ansi" | "passthrough" | "0" => false,
+                _ => !host_translates_ansi(),
+            };
+            let enabled = translate && unsafe { win81_vt_translator_init() } != 0;
+            append(&format!(
+                "     vt translator: {} wide_cells={} (CODEX_WIN81_VT={mode:?}, TERM_PROGRAM={:?}, ConEmuANSI={:?}, ConEmuPID={:?}, ConEmuServerPID={:?}, ConEmuWorkDir={:?}, ANSICON={}, MSYSTEM={})",
+                if enabled { "on (Win8.1 console API rendering)" } else { "off (ANSI passthrough)" },
+                unsafe { win81_vt_wide_cells() },
+                std::env::var("TERM_PROGRAM").ok(),
+                std::env::var("ConEmuANSI").ok(),
+                std::env::var("ConEmuPID").ok(),
+                std::env::var("ConEmuServerPID").ok(),
+                std::env::var("ConEmuWorkDir").ok(),
+                std::env::var_os("ANSICON").is_some(),
+                std::env::var_os("MSYSTEM").is_some(),
+            ));
+        }
+        legacy
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let win81_legacy = win81::init();
+    let result = real_main();
+    #[cfg(windows)]
+    win81::reset();
+    #[cfg(windows)]
+    if let Err(err) = &result
+        && (win81_legacy || std::env::var_os("CODEX_WIN81_DEBUG").is_some())
+    {
+        win81::append(&format!("==== fatal error: {err:?}"));
+        eprintln!(
+            "[codex win81] 出错了。详细日志（含出错位置）: {}",
+            win81::log_path().display()
+        );
+    }
+    result
+}
+
+fn real_main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
     // arg0_dispatch strips the credential before any helpers or threads start.
     let resume_token = std::env::var(codex_arg0::TERMINAL_RESUME_TOKEN_ENV).ok();

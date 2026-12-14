@@ -1267,7 +1267,10 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::DaemonAutoStart,
         key: "daemon_auto_start",
         stage: Stage::Stable,
-        default_enabled: true,
+        // win81 fix 4: the single-exe build has no official install package for
+        // the background daemon to launch from, so do not auto-start it by
+        // default. Users can still opt in with features.daemon_auto_start=true.
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::TuiWorkspace,

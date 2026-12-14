@@ -160,6 +160,12 @@ pub async fn spawn_process(
     #[cfg(not(unix))]
     {
         let _ = inherited_fds;
+        // win81: ConPTY (CreatePseudoConsole) only exists on Windows 10 1809+.
+        // On older Windows run the command with plain pipes instead of failing.
+        #[cfg(windows)]
+        if !conpty_supported() {
+            return crate::pipe::spawn_process(program, args, cwd, env, arg0, &[]).await;
+        }
         let program = arg0.as_deref().map(OsStr::new).unwrap_or(program);
         spawn_process_portable(program, args, cwd, env, size).await
     }

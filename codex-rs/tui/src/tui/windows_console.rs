@@ -59,7 +59,9 @@ pub(super) fn set_input_record_mode() -> std::io::Result<()> {
     };
     let requested_mode = input_record_mode(mode);
     if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
-        return Err(std::io::Error::last_os_error());
+        // win81 fix: non-fatal
+        let err = std::io::Error::last_os_error();
+        tracing::debug!(%err, "failed to switch console to input-record mode");
     }
 
     let original = if mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0 {
@@ -148,7 +150,11 @@ pub(super) fn ensure_input_mode() -> std::io::Result<()> {
         None => input_record_mode(mode),
     };
     if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
-        return Err(std::io::Error::last_os_error());
+        // win81 fix: VT input (0x200) is Windows 10+; stay in input-record mode.
+        let fallback = input_record_mode(mode);
+        if fallback != mode {
+            let _ = unsafe { SetConsoleMode(handle, fallback) };
+        }
     }
 
     Ok(())
@@ -167,7 +173,9 @@ pub(super) fn restore_input_mode() -> std::io::Result<()> {
     if let Some((handle, mode)) = current_input_mode() {
         let requested_mode = restored_input_mode(mode, original.original_vt);
         if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
-            return Err(std::io::Error::last_os_error());
+            // win81 fix: non-fatal (legacy console rejects VT input flag)
+            let err = std::io::Error::last_os_error();
+            tracing::debug!(%err, "failed to restore console input mode");
         }
     }
     if let Some(reporting) = original.original_reporting {
