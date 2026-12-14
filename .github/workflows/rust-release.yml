@@ -110,12 +110,18 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_DEBUG: "false"
         run: |
+          # windows-targets 0.48 only adds its import-library directory for
+          # x86_64-pc-windows-gnu, not for x86_64-win7-windows-gnu, so pass it to the final link.
+          cargo fetch --target "$TARGET"
+          WIN048_LIB="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/windows_x86_64_gnu-0.48.5/lib | head -n1)"
+          test -f "$WIN048_LIB/libwindows.0.48.5.a"
           # The compatibility object is linked before the import libraries so
           # its definitions of Windows 10-only functions replace the imports.
           # Function-name symbols are kept so crash logs show readable stacks.
           cargo rustc -p codex-cli --bin codex --release --target "$TARGET" \
             -Z build-std=std,panic_abort \
-            -- -Z pre-link-arg="$RUNNER_TEMP/win81_stubs.o" -C strip=debuginfo
+            -- -Z pre-link-arg="$RUNNER_TEMP/win81_stubs.o" -C strip=debuginfo \
+               -L "native=$WIN048_LIB"
 
       - name: Audit imports (no Windows 10-only functions)
         run: bash codex-rs/win81/audit-imports.sh "codex-rs/target/$TARGET/release/codex.exe"
