@@ -32,7 +32,7 @@ use sha2::Sha256;
 
 /// Win8.1 build number of this binary. Must match `WIN81_BUILD` in
 /// codex-rs/tui/src/update_versions.rs and codex-rs/cli/src/doctor/updates.rs.
-pub(crate) const WIN81_BUILD: u64 = 2;
+pub(crate) const WIN81_BUILD: u64 = 1;
 
 pub(crate) const RELEASES_LATEST_URL: &str = "https://github.com/ayanamiren/codex/releases/latest";
 const LATEST_RELEASE_API_URL: &str =

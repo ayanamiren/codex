@@ -37,7 +37,7 @@ const VERSION_FILE_NAME: &str = "version.json";
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/ayanamiren/codex/releases/latest";
 /// Must match `WIN81_BUILD` in codex-rs/tui/src/update_versions.rs.
-const WIN81_BUILD: u64 = 2;
+const WIN81_BUILD: u64 = 1;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const DESKTOP_UPDATE_URL: &str = "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 #[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]

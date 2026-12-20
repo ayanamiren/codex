@@ -445,7 +445,8 @@ pub(super) async fn run_main_inner(
     // Keep normal terminal signals available until local configuration is ready. Once raw
     // mode begins, StartupDraft immediately takes ownership of input.
     let (initialized_terminal, terminal_restore_guard) = tokio::task::spawn_blocking(|| {
-        tui::init().map(|terminal| (terminal, TerminalRestoreGuard::new()))
+        tui::win81_step(tui::init(), "tui::init")
+            .map(|terminal| (terminal, TerminalRestoreGuard::new()))
     })
     .await
     .map_err(std::io::Error::other)??;
@@ -467,12 +468,15 @@ pub(super) async fn run_main_inner(
         screen.transcript_mode.is_owned(),
         screen.use_alt_screen,
     );
-    let mut startup_draft = startup_draft::StartupDraft::new(
-        initialized_terminal,
-        terminal_restore_guard,
-        initial_screen,
-        session_action,
-        screen,
+    let mut startup_draft = tui::win81_step(
+        startup_draft::StartupDraft::new(
+            initialized_terminal,
+            terminal_restore_guard,
+            initial_screen,
+            session_action,
+            screen,
+        ),
+        "startup draft",
     )?;
 
     let default_daemon = if implicit_connection && reuse_implicit_local_daemon {

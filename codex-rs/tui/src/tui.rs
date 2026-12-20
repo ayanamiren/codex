@@ -259,14 +259,24 @@ mod tests {
     }
 }
 
+/// win81 fix 3: attach the startup step name to an io::Error.
+pub(crate) fn win81_step<T>(r: Result<T>, step: &str) -> Result<T> {
+    r.map_err(|e| std::io::Error::new(e.kind(), format!("{step}: {e}")))
+}
+
 fn set_modes() -> Result<terminal_capabilities::SessionCapabilities> {
-    ensure_virtual_terminal_processing()?;
+    win81_step(ensure_virtual_terminal_processing(), "tui init: enable VT output")?;
 
-    execute!(stdout(), EnableBracketedPaste)?;
+    // win81 fix: legacy consoles without ANSI support cannot enable bracketed paste.
+    if let Err(err) = execute!(stdout(), EnableBracketedPaste) {
+        tracing::debug!(%err, "failed to enable bracketed paste");
+    }
 
-    enable_raw_mode()?;
+    win81_step(enable_raw_mode(), "tui init: enable raw mode")?;
     #[cfg(windows)]
-    windows_console::set_input_record_mode()?;
+    if let Err(err) = windows_console::set_input_record_mode() {
+        tracing::debug!(%err, "failed to set input record mode");
+    }
     // Enable keyboard enhancement flags so modifiers for keys like Enter are disambiguated.
     // chat_composer.rs is using a keyboard event listener to enter for any modified keys
     // to create a new line that require this.
@@ -521,7 +531,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     }
     custom_terminal::STDOUT_CURSOR_STYLED.store(false, Ordering::Relaxed);
     let mut restore_guard = TerminalInitializationGuard { active: true };
-    let session = set_modes()?;
+    let session = win81_step(set_modes(), "tui init: set terminal modes")?;
 
     set_panic_hook();
 
@@ -608,7 +618,10 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     // trust and other protected startup screens have finished accepting their security decisions.
     crate::terminal_palette::set_default_colors(/*colors*/ None);
 
-    let mut tui = CustomTerminal::with_options_and_cursor_position(backend, cursor_pos)?;
+    let mut tui = win81_step(
+        CustomTerminal::with_options_and_cursor_position(backend, cursor_pos),
+        "tui init: create terminal",
+    )?;
     #[cfg(unix)]
     let implicit_bidi = startup_probe.implicit_bidi;
     #[cfg(not(unix))]
@@ -616,7 +629,10 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     tui.bidi_layout = terminal_capabilities::needs_bidi_layout(implicit_bidi);
     tui.ambiguous_width = terminal_capabilities::ambiguous_width();
     tui.virtual_image_base = session.virtual_image_base();
-    let stderr_guard = terminal_stderr::TerminalStderrGuard::install()?;
+    let stderr_guard = win81_step(
+        terminal_stderr::TerminalStderrGuard::install(),
+        "tui init: stderr guard",
+    )?;
     let initialized_terminal = InitializedTerminal {
         terminal: tui,
         enhanced_keys_supported,
@@ -1996,7 +2012,14 @@ fn ensure_virtual_terminal_processing() -> Result<()> {
         }
 
         if unsafe { SetConsoleMode(handle, mode | requested) } == 0 {
-            return Err(std::io::Error::last_os_error());
+            // win81 fix: legacy conhost (Windows 8.1) rejects
+            // ENABLE_VIRTUAL_TERMINAL_PROCESSING with ERROR_INVALID_PARAMETER.
+            // Fall back to processed output only and keep going.
+            let err = std::io::Error::last_os_error();
+            tracing::debug!(%err, "VT processing unavailable; using legacy console mode");
+            if mode & ENABLE_PROCESSED_OUTPUT == 0 {
+                let _ = unsafe { SetConsoleMode(handle, mode | ENABLE_PROCESSED_OUTPUT) };
+            }
         }
 
         Ok(())
