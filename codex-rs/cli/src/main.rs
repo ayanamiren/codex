@@ -75,7 +75,6 @@ mod remote_control_cmd;
 mod sandbox_setup;
 mod sandbox_uninstall;
 mod state_db_recovery;
-mod win81_self_update;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -185,7 +184,10 @@ enum Subcommand {
     /// Generate shell completion scripts.
     Completion(CompletionCommand),
 
-    /// Show where to download the latest Codex for Win8.1 build.
+    /// Update Codex to the latest version.
+    ///
+    /// If automatic updates are enabled, this also updates the managed background
+    /// server. Restarting the server may interrupt active or queued work.
     Update,
 
     /// Diagnose local Codex installation, config, auth, and runtime health.
@@ -571,6 +573,9 @@ struct LogoutCommand {
 #[derive(Debug, Parser)]
 struct AppServerCommand {
     #[command(flatten)]
+    server_startup: codex_utils_cli::ServerStartupOptions,
+
+    #[command(flatten)]
     startup_config: codex_app_server::StartupConfigArgs,
 
     /// Load frozen cloud skills from a JSON snapshot instead of a live skill service.
@@ -792,11 +797,6 @@ fn run_update_action(
     action: UpdateAction,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
-    // Codex for Win8.1: download, verify and swap in the new build ourselves;
-    // never run an upstream installer.
-    if action == UpdateAction::Win81SelfUpdate {
-        return win81_self_update::run();
-    }
     if let UpdateAction::Daemon(source) = action {
         let executable = cli_executable
             .ok_or_else(|| anyhow::anyhow!("Cannot locate the launching Codex CLI"))?;
@@ -879,9 +879,10 @@ fn resolve_windows_update_command_from_path(
         .ok_or_else(|| anyhow::anyhow!("could not find update command `{command}` on PATH"))
 }
 
-fn run_update_command() -> anyhow::Result<()> {
+async fn run_update_command(root_config_overrides: &CliConfigOverrides) -> anyhow::Result<()> {
     #[cfg(debug_assertions)]
     {
+        let _ = root_config_overrides;
         anyhow::bail!(
             "`codex update` is not available in debug builds. Install a release build of Codex to use this command."
         );
@@ -889,17 +890,60 @@ fn run_update_command() -> anyhow::Result<()> {
 
     #[cfg(not(debug_assertions))]
     {
-        // Codex for Win8.1 never runs the upstream installers, which would
-        // replace this build with one that needs Windows 10; the action is the
-        // built-in, SHA256-verified self-update from ayanamiren/codex.
         let Some(action) = codex_tui::get_update_action() else {
-            println!(
-                "Codex for Win8.1 does not update itself. Download the latest Win8.1 build from:\nhttps://github.com/ayanamiren/codex/releases/latest"
+            anyhow::bail!(
+                "Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/"
             );
-            return Ok(());
         };
-        run_update_action(action, /*cli_executable*/ None)
+        update_cli_and_daemon(action, root_config_overrides).await
     }
+}
+
+#[cfg(any(not(debug_assertions), all(test, unix)))]
+async fn update_cli_and_daemon(
+    action: UpdateAction,
+    root_config_overrides: &CliConfigOverrides,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    // A replacement server would inherit this invocation's executor and credentials.
+    let pending = if codex_login::is_workload_identity_selected() {
+        eprintln!(
+            "Skipping the background server update because this shell uses workload identity."
+        );
+        Ok(None)
+    } else if codex_login::read_codex_access_token_from_env().is_some() {
+        eprintln!("Skipping the background server update because CODEX_ACCESS_TOKEN is set.");
+        Ok(None)
+    } else if std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).is_some() {
+        eprintln!("Skipping the background server update because CODEX_EXEC_SERVER_URL is set.");
+        Ok(None)
+    } else {
+        // A standalone CLI update can replace a legacy daemon's pin marker.
+        codex_app_server_daemon::CliUpdate::pending().await
+    };
+    run_update_action(action, /*cli_executable*/ None)?;
+    async {
+        let Some(update) = pending? else {
+            return Ok::<_, anyhow::Error>(());
+        };
+        eprintln!("Updating the background server...");
+        let cli_overrides = root_config_overrides
+            .parse_overrides()
+            .map_err(anyhow::Error::msg)?;
+        let config = ConfigBuilder::default()
+            .without_project_context()
+            .cli_overrides(cli_overrides)
+            .build()
+            .await?;
+        let factory = updater_http_client_factory(Ok(config))?;
+        if let Some(output) = update.run(factory).await? {
+            println!("{}", output.message);
+        }
+        Ok(())
+    }
+    .await
+    .context("CLI update succeeded, but the background server update failed. Run `codex app-server daemon update` or use `/daemon` in Codex to retry. If the server failed to restart, run `codex app-server daemon start`.")
 }
 
 fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
@@ -1040,192 +1084,7 @@ fn stage_str(stage: Stage) -> &'static str {
     }
 }
 
-/// win81 fix 3: Windows 8.1 console compatibility layer (see win81_stubs.c).
-#[cfg(windows)]
-mod win81 {
-    use std::ffi::CStr;
-    use std::io::Write;
-    use std::os::raw::{c_char, c_int, c_ulong};
-
-    type ReportCb = extern "C" fn(*const c_char, c_ulong, c_ulong);
-    unsafe extern "C" {
-        fn win81_console_compat_init(simulate: c_int, debug: c_int, cb: ReportCb) -> c_int;
-        fn win81_vt_translator_init() -> c_int;
-        fn win81_vt_translator_reset();
-        fn win81_vt_wide_cells() -> c_int;
-    }
-
-    /// Restore colours / leave the emulated alternate screen (no-op unless translating).
-    pub(crate) fn reset() {
-        unsafe { win81_vt_translator_reset() };
-    }
-
-    /// Hosts that already understand ANSI escape sequences themselves.
-    ///
-    /// Only called once the console probe in win81_console_compat_init has
-    /// shown that stdout is a real console that rejects
-    /// ENABLE_VIRTUAL_TERMINAL_PROCESSING (Windows 8.1). On such a console
-    /// raw VT sequences only render if the host hooks the console writes
-    /// and interprets them itself: ConEmu and ANSICON do that.
-    ///
-    /// win81 fix 4:
-    /// - ConEmu detection used to require ConEmuANSI=on exactly. On the
-    ///   user's real Windows 8.1 + ConEmu the translator still ran and every
-    ///   wide (Chinese) character was rendered twice, so the presence of any
-    ///   ConEmu environment variable now counts as "ConEmu is hosting us".
-    /// - TERM_PROGRAM / WT_SESSION / ALACRITTY_WINDOW_ID / WEZTERM_PANE /
-    ///   MSYSTEM are no longer evidence. Terminals that set them but drive a
-    ///   hidden legacy console (Winc's built-in terminal with its winpty
-    ///   backend sets TERM_PROGRAM=winc; mintty + winpty sets MSYSTEM) only
-    ///   scrape the console screen, so raw VT showed up as garbage there.
-    ///   When stdout is a pipe instead (mintty without winpty) the probe
-    ///   never reports a legacy console and ANSI is written directly anyway.
-    fn host_translates_ansi() -> bool {
-        const CONEMU_VARS: &[&str] = &[
-            "ConEmuPID",
-            "ConEmuServerPID",
-            "ConEmuWorkDir",
-            "ConEmuBaseDir",
-            "ConEmuDir",
-            "ConEmuHooks",
-            "ConEmuTask",
-            "ConEmuConfig",
-            "ConEmuBuild",
-            "ConEmuDrive",
-            "ConEmuHWND",
-            "ConEmuANSI",
-            "ConEmuArgs",
-            "ConEmuArgs2",
-            "ConEmuIsAdmin",
-            "ConEmuPalette",
-        ];
-        let conemu = CONEMU_VARS.iter().any(|k| {
-            std::env::var(k).is_ok_and(|v| {
-                let v = v.trim();
-                // ConEmuANSI=off explicitly disables ConEmu's ANSI handling,
-                // but the other ConEmu vars still mark the host; only an
-                // "off"/empty value of this one var is not evidence by itself.
-                !v.is_empty() && !(*k == "ConEmuANSI" && v.eq_ignore_ascii_case("off"))
-            })
-        });
-        conemu || std::env::var_os("ANSICON").is_some()
-    }
-
-    pub(crate) fn log_path() -> std::path::PathBuf {
-        std::env::temp_dir().join("codex-win81-debug.log")
-    }
-
-    pub(crate) fn append(text: &str) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path())
-        {
-            let _ = writeln!(f, "{text}");
-        }
-    }
-
-    extern "C" fn report(what: *const c_char, a: c_ulong, b: c_ulong) {
-        let what = if what.is_null() {
-            String::new()
-        } else {
-            unsafe { CStr::from_ptr(what) }.to_string_lossy().into_owned()
-        };
-        let thread = std::thread::current();
-        let bt = std::backtrace::Backtrace::force_capture();
-        let bt_text = bt.to_string();
-        // std's own Win10->Win8.1 fallbacks (FileDispositionInfoEx -> FileDispositionInfo,
-        // FileRenameInfoEx -> FileRenameInfo) probe with ERROR_INVALID_PARAMETER: expected.
-        if bt_text.contains("ensure_virtual_terminal_processing")
-            || bt_text.contains("supports_ansi")
-        {
-            return; // handled VT probe on a legacy console
-        }
-        if a == 87
-            && (bt_text.contains("File>::delete")
-                || bt_text.contains("File>::posix_delete")
-                || bt_text.contains("fs::windows::rename"))
-        {
-            return;
-        }
-        static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 60 {
-            return;
-        }
-        append(&format!(
-            "---- [{:?}] thread={:?} {what} (code={a}, b=0x{b:x})\n{bt_text}",
-            std::time::SystemTime::now(),
-            thread.name().unwrap_or("?"),
-        ));
-    }
-
-    /// Returns true when running on a legacy (pre-Windows 10) console.
-    pub(crate) fn init() -> bool {
-        let simulate: c_int = std::env::var("CODEX_WIN81_SIMULATE_LEGACY")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(0);
-        let debug = std::env::var_os("CODEX_WIN81_DEBUG").is_some() as c_int;
-        let flags = unsafe { win81_console_compat_init(simulate, debug, report) };
-        let legacy = flags & 1 != 0;
-        if flags & 2 != 0 {
-            append(&format!(
-                "==== codex {} start, legacy_console={legacy}, simulate={simulate}, args={:?}",
-                env!("CARGO_PKG_VERSION"),
-                std::env::args().collect::<Vec<_>>()
-            ));
-        }
-        if legacy {
-            match std::env::var("TERM") {
-                Ok(t) if !t.is_empty() && t != "dumb" => {}
-                _ => unsafe { std::env::set_var("TERM", "xterm-256color") },
-            }
-            let mode = std::env::var("CODEX_WIN81_VT").unwrap_or_default().to_ascii_lowercase();
-            let translate = match mode.as_str() {
-                "translate" | "winapi" | "1" => true,
-                "ansi" | "passthrough" | "0" => false,
-                _ => !host_translates_ansi(),
-            };
-            let enabled = translate && unsafe { win81_vt_translator_init() } != 0;
-            append(&format!(
-                "     vt translator: {} wide_cells={} (CODEX_WIN81_VT={mode:?}, TERM_PROGRAM={:?}, ConEmuANSI={:?}, ConEmuPID={:?}, ConEmuServerPID={:?}, ConEmuWorkDir={:?}, ANSICON={}, MSYSTEM={})",
-                if enabled { "on (Win8.1 console API rendering)" } else { "off (ANSI passthrough)" },
-                unsafe { win81_vt_wide_cells() },
-                std::env::var("TERM_PROGRAM").ok(),
-                std::env::var("ConEmuANSI").ok(),
-                std::env::var("ConEmuPID").ok(),
-                std::env::var("ConEmuServerPID").ok(),
-                std::env::var("ConEmuWorkDir").ok(),
-                std::env::var_os("ANSICON").is_some(),
-                std::env::var_os("MSYSTEM").is_some(),
-            ));
-        }
-        legacy
-    }
-}
-
 fn main() -> anyhow::Result<()> {
-    #[cfg(windows)]
-    let win81_legacy = win81::init();
-    #[cfg(windows)]
-    win81_self_update::cleanup_previous_update();
-    let result = real_main();
-    #[cfg(windows)]
-    win81::reset();
-    #[cfg(windows)]
-    if let Err(err) = &result
-        && (win81_legacy || std::env::var_os("CODEX_WIN81_DEBUG").is_some())
-    {
-        win81::append(&format!("==== fatal error: {err:?}"));
-        eprintln!(
-            "[codex win81] 出错了。详细日志（含出错位置）: {}",
-            win81::log_path().display()
-        );
-    }
-    result
-}
-
-fn real_main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
     // arg0_dispatch strips the credential before any helpers or threads start.
     let resume_token = std::env::var(codex_arg0::TERMINAL_RESUME_TOKEN_ENV).ok();
@@ -1285,11 +1144,14 @@ async fn dispatch_cli(
         anyhow::bail!("Cloud does not support fork");
     }
     reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
-    if !matches!(&cli.subcommand, Some(Subcommand::AppServer(_))) {
+    let server_validation = if let Some(Subcommand::AppServer(server)) = &cli.subcommand {
+        config_override_args::validate_server_overrides(server, &cli.config_overrides)
+    } else {
         cli.interactive.shared.override_usage =
             codex_utils_cli::OverrideUsage::capture(&cli.config_overrides)
                 .map_err(anyhow::Error::msg)?;
-    }
+        Ok(())
+    };
     config_override_args::expand_flags(&mut cli)?;
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
@@ -1517,6 +1379,7 @@ async fn dispatch_cli(
         }
         Some(Subcommand::AppServer(app_server_cli)) => {
             let AppServerCommand {
+                server_startup,
                 startup_config,
                 cloud_skills_snapshot,
                 subcommand,
@@ -1530,7 +1393,15 @@ async fn dispatch_cli(
                 analytics_default_enabled,
                 auth,
             } = app_server_cli;
+            let log_dir_requested = server_startup.log_dir_requested();
             let strict_config = app_server_strict_config || root_strict_config;
+            if subcommand.is_some() {
+                anyhow::ensure!(
+                    server_startup == codex_utils_cli::ServerStartupOptions::default(),
+                    "server startup flags require a direct `codex app-server` launch. For a managed daemon, set these options in config.toml."
+                );
+            }
+            let legacy_option_warnings = server_startup.apply(&mut root_config_overrides);
             reject_strict_config_for_app_server_subcommand(strict_config, subcommand.as_ref())?;
             reject_remote_mode_for_app_server_subcommand(
                 root_remote.as_deref(),
@@ -1544,7 +1415,7 @@ async fn dispatch_cli(
                 );
                 codex_app_server::print_startup_config(
                     arg0_paths,
-                    root_config_overrides,
+                    server_validation.map(|()| root_config_overrides),
                     LoaderOverrides::default(),
                     strict_config,
                     startup_config,
@@ -1552,6 +1423,7 @@ async fn dispatch_cli(
                 .await?;
                 return Ok(None);
             }
+            server_validation.map_err(anyhow::Error::msg)?;
             match subcommand {
                 None => {
                     let transport = if stdio {
@@ -1569,6 +1441,8 @@ async fn dispatch_cli(
                         let _ = codex_app_server_daemon::maintain_stderr_log();
                     }
                     let runtime_options = codex_app_server::AppServerRuntimeOptions {
+                        log_dir_requested,
+                        legacy_option_warnings,
                         cloud_skills_snapshot,
                         code_mode_host_transport: code_mode_host.into(),
                         managed_daemon,
@@ -2009,7 +1883,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "update",
             )?;
-            run_update_command()?;
+            run_update_command(&root_config_overrides).await?;
         }
         Some(Subcommand::Doctor(doctor_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -2413,6 +2287,7 @@ async fn run_debug_prompt_input_command(
     codex_skills_extension::install(&mut extensions, |config: &Config| {
         codex_skills_extension::SkillsExtensionConfig {
             include_instructions: config.include_skill_instructions,
+            catalog_layout: config.skill_catalog_layout,
             catalog_deltas_enabled: config
                 .features
                 .enabled(codex_features::Feature::SkillCatalogDeltas),
@@ -2780,8 +2655,11 @@ async fn run_interactive_tui(
         }
     }
     let start_tui = || {
+        let attempt = interactive.clone();
+        // Only a local database failure can retry, after the TUI has flushed its warning.
+        interactive.skip_migration_hint = true;
         codex_tui::run_main(
-            interactive.clone(),
+            attempt,
             arg0_paths.clone(),
             codex_config::LoaderOverrides::default(),
             remote_endpoint.clone(),

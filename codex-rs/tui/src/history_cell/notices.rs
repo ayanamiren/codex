@@ -2,11 +2,10 @@
 
 use super::*;
 use crate::style::accent_color;
-use crate::update_versions::WIN81_RELEASES_URL;
-use crate::update_versions::current_win81_version;
 use crate::terminal_hyperlinks::LineWrapPolicy;
 use crate::terminal_hyperlinks::remap_source_wrapped_line;
 use crate::wrapping::adaptive_wrap_line_to_width;
+use codex_utils_cli::sanitize_terminal_text;
 
 #[cfg_attr(not(test), allow(dead_code))]
 const RECAP_HEADING: &str = "Conversation recap";
@@ -32,16 +31,20 @@ impl HistoryCell for UpdateAvailableHistoryCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         use ratatui_macros::line;
         use ratatui_macros::text;
-        // Codex for Win8.1: the only update action is the built-in self-update
-        // (`codex update`); no upstream installer command is ever suggested.
         let update_instruction = if let Some(update_action) = self.update_action {
             line![
                 "Run ",
                 update_action.command_str().fg(accent_color()),
-                " to update, or download it from:"
+                " to update."
             ]
         } else {
-            line!["Download it from:"]
+            line![
+                "See ",
+                "https://github.com/openai/codex"
+                    .fg(accent_color())
+                    .underlined(),
+                " for installation options."
+            ]
         };
 
         let content = text![
@@ -49,13 +52,12 @@ impl HistoryCell for UpdateAvailableHistoryCell {
                 "✨\u{200A}".bold().fg(accent_color()),
                 "Update available!".bold().fg(accent_color()),
                 " ",
-                format!("{} -> {}", current_win81_version(), self.latest_version).bold(),
+                format!("{CODEX_CLI_VERSION} -> {}", self.latest_version).bold(),
             ],
             update_instruction,
-            WIN81_RELEASES_URL.fg(accent_color()).underlined(),
             "",
-            "Upstream changelog:",
-            "https://github.com/openai/codex/releases"
+            "See full release notes:",
+            "https://github.com/openai/codex/releases/latest"
                 .fg(accent_color())
                 .underlined(),
         ];
@@ -70,18 +72,17 @@ impl HistoryCell for UpdateAvailableHistoryCell {
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         let update_instruction = if let Some(update_action) = self.update_action {
-            format!("Run {} to update, or download it from:", update_action.command_str())
+            format!("Run {} to update.", update_action.command_str())
         } else {
-            "Download it from:".to_string()
+            "See https://github.com/openai/codex for installation options.".to_string()
         };
         vec![
             Line::from("Update available!"),
-            Line::from(format!("{} -> {}", current_win81_version(), self.latest_version)),
+            Line::from(format!("{CODEX_CLI_VERSION} -> {}", self.latest_version)),
             Line::from(update_instruction),
-            Line::from(WIN81_RELEASES_URL),
             Line::from(""),
-            Line::from("Upstream changelog:"),
-            Line::from("https://github.com/openai/codex/releases"),
+            Line::from("See full release notes:"),
+            Line::from("https://github.com/openai/codex/releases/latest"),
         ]
     }
 
@@ -184,6 +185,10 @@ pub(crate) fn new_cyber_policy_error_event(
         ),
         Notice::Disabled => (
             "Daybreak is currently off. If you’re doing authorized security work, turn it on and try your request again.",
+            &[("Learn more", SAFETY_ACCESS_BLOCK_LEARN_MORE_URL)],
+        ),
+        Notice::SwitchModel(_) => (
+            "This model doesn’t support Daybreak Blue. You can switch models for authorized security work. Some limits still apply.",
             &[("Learn more", SAFETY_ACCESS_BLOCK_LEARN_MORE_URL)],
         ),
         Notice::Astra => (
@@ -361,10 +366,11 @@ impl HistoryCell for InterruptionNotice {
 }
 
 pub(crate) fn new_error_event(message: String) -> PlainHistoryCell {
-    // Use a hair space (U+200A) to create a subtle, near-invisible separation
-    // before the text. VS16 is intentionally omitted to keep spacing tighter
-    // in terminals like Ghostty.
-    let lines: Vec<Line<'static>> = vec![vec![format!("■ {message}").red()].into()];
+    let message = sanitize_terminal_text(message.into());
+    let lines = prefix_lines(Text::from(message).lines, "■ ".into(), "".into())
+        .into_iter()
+        .map(Line::red)
+        .collect();
     PlainHistoryCell { lines }
 }
 
